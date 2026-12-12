@@ -13,3 +13,6 @@ compile_commands.json
 
 # cmake build
 **/.build
+
+# ruflo plugin
+ruvector.db
