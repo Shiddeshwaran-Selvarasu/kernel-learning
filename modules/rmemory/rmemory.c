@@ -33,7 +33,10 @@ static ssize_t rmem_read (struct file *f, char __user *u, size_t s, loff_t *pos)
         goto out;
     }
 
-    ssize_t n = min(s, (head - tail));
+    size_t avail = head - tail;
+    size_t n     = min_t(size_t, s, avail);
+    size_t off   = tail % rmem_size;
+    n = min_t(size_t, n, rmem_size - off); /* Copy only first half and next call will continue on second */
 
     if(copy_to_user(u, (ring_buffer + (tail % rmem_size)), n)) {
         ret = -EFAULT;
