@@ -14,7 +14,7 @@ static int rmem_size = 10;
 module_param(rmem_size, int, 0444);
 MODULE_PARM_DESC(rmem_size, "Memory size in bytes");
 
-static int head = 0, tail = 0;
+static unsigned int head = 0, tail = 0;
 static char *ring_buffer = NULL;
 static DEFINE_MUTEX(buffer);
 
@@ -25,6 +25,7 @@ static struct device *rmem_device;
 
 static ssize_t rmem_read (struct file *f, char __user *u, size_t s, loff_t *pos) {
     ssize_t ret = 0;
+    if (!s) return 0;
     mutex_lock(&buffer);
 
     if (head == tail) { /* Empty */
@@ -32,14 +33,15 @@ static ssize_t rmem_read (struct file *f, char __user *u, size_t s, loff_t *pos)
         goto out;
     }
 
-    if(copy_to_user(u, (ring_buffer + (tail % rmem_size)), 1)) {
+    ssize_t n = min(s, (head - tail));
+
+    if(copy_to_user(u, (ring_buffer + (tail % rmem_size)), n)) {
         ret = -EFAULT;
         goto out;
     }
 
-    ++tail;
-    *pos += 1;
-    ret = 1;
+    tail += n;
+    ret = n;
 
 out:
     mutex_unlock(&buffer);
@@ -48,6 +50,7 @@ out:
 
 static ssize_t rmem_write (struct file *f, const char __user *u, size_t s, loff_t *pos) {
     ssize_t ret = 0;
+    if (!s) return 0;
     mutex_lock(&buffer);
 
     if ((head - tail) == rmem_size) { /* Full */
@@ -69,7 +72,7 @@ out:
 }
 
 static int rmem_open (struct inode *i, struct file *f) {
-    return 0;
+    return stream_open(i, f);
 }
 
 static int rmem_release (struct inode *i, struct file *f) {
@@ -85,18 +88,20 @@ static long rmem_ioctl (struct file *f, unsigned int cmd, unsigned long arg) {
             {
                 head = 0;
                 tail = 0;
-                pr_info("RMEM: ioctl reset done");
+                pr_info("RMEM: ioctl reset done\n");
                 ret = 0;
             }
             break;
         case CMD_GET_SIZE:
-            ssize_t size = head - tail;
-            if (put_user(size, (int __user *)arg)) {
-                ret = -EFAULT;
-                goto out;
+            {
+                int size = head - tail;
+                if (put_user(size, (int __user *)arg)) {
+                    ret = -EFAULT;
+                    goto out;
+                }
+                pr_info("RMEM: ioctl get size: %d\n", size);
+                ret = 0;
             }
-            pr_info("RMEM: ioctl get size: %ld\n", size);
-            ret = 0;
             break;
         default:
             pr_debug("RMEM: ioctl: invalid cmd: %u\n", cmd);
@@ -123,7 +128,7 @@ static int __init memory_init(void) {
     int ret = 0;
 
     if (rmem_size <= 0) {
-        pr_err("RMEM: Invalid memory size: %d, should be greater than zero", rmem_size);
+        pr_err("RMEM: Invalid memory size: %d, should be greater than zero\n", rmem_size);
         return -EINVAL;
     }
 
