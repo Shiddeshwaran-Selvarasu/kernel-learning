@@ -11,7 +11,6 @@ cp "$(dirname "$0")/../initramfs/init" "$ROOT/init"
 chmod +x "$ROOT/init"
 
 mkdir -p "$ROOT/root"
-echo "$(pwd)"
 make -C "$MODULE_DIR" all
 find "$MODULE_DIR" -name '*.ko' -exec cp {} "$ROOT/root/" \;
 
