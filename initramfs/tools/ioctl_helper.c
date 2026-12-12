@@ -24,7 +24,7 @@ static enum rmem_cmd parse_cmd(const char *arg) {
 
 static void print_usage(const char *prog) {
     fprintf(stderr, "Usage:\n"
-                    "  %s reset [val]\n"
+                    "  %s reset\n"
                     "  %s get_size\n",
                     prog, prog);
 }
