@@ -17,6 +17,7 @@ MODULE_PARM_DESC(rmem_size, "Memory size in bytes");
 static unsigned int head = 0, tail = 0;
 static char *ring_buffer = NULL;
 static DEFINE_MUTEX(buffer);
+static DECLARE_WAIT_QUEUE_HEAD(rmem_read_wq);
 
 static dev_t rmem_dev_num;
 static struct cdev rmem_cdev;
@@ -26,19 +27,26 @@ static struct device *rmem_device;
 static ssize_t rmem_read (struct file *f, char __user *u, size_t s, loff_t *pos) {
     ssize_t ret = 0;
     if (!s) return 0;
-    mutex_lock(&buffer);
+    
+    if (mutex_lock_interruptible(&buffer))
+        return -ERESTARTSYS;
 
-    if (head == tail) { /* Empty */
-        ret = 0;
-        goto out;
+    while (head == tail) { /* Empty */
+        mutex_unlock(&buffer);
+        
+        if (f->f_flags & O_NONBLOCK) return -EAGAIN;
+
+        if (wait_event_interruptible(rmem_read_wq, head != tail)) return -ERESTARTSYS;
+        
+        if (mutex_lock_interruptible(&buffer)) return -ERESTARTSYS;
     }
 
     size_t avail = head - tail;
     size_t n     = min_t(size_t, s, avail);
     size_t off   = tail % rmem_size;
-    n = min_t(size_t, n, rmem_size - off); /* Copy only first half and next call will continue on second */
+    size_t first = min_t(size_t, n, rmem_size - off);
 
-    if(copy_to_user(u, (ring_buffer + (tail % rmem_size)), n)) {
+    if(copy_to_user(u, (ring_buffer + off), first) || copy_to_user(u + first, ring_buffer, n - first)) {
         ret = -EFAULT;
         goto out;
     }
@@ -71,6 +79,7 @@ static ssize_t rmem_write (struct file *f, const char __user *u, size_t s, loff_
 
 out:
     mutex_unlock(&buffer);
+    if (ret > 0) wake_up_interruptible(&rmem_read_wq);
     return ret;
 }
 
