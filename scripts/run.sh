@@ -2,7 +2,7 @@
 KDIR=${KDIR:-~/kernel/linux}
 
 # KVM single-step corrupts lx-symbols' module-load breakpoint; use TCG for gdb
-if [ -n "$DEBUG" ]; then
+if [ -n "$GDB" ]; then
   ACCEL="-accel tcg -cpu max -smp 1"
 else
   ACCEL="-enable-kvm -cpu host -smp 2"
