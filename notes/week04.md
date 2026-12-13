@@ -1,7 +1,7 @@
 # Week 4: Kernel debugging tools
 
 **Goal:** debug my own driver with gdb, ftrace and KASAN.
-**Status so far:** gdb works end to end on `rmemory` (breakpoints in the driver, stepping, inspecting the ring buffer and the syscall registers). ftrace traces the `read()` call path and `rmem_read`'s timing. KASAN/lockdep are still to do.
+**Status so far:** gdb works end to end on `rmemory` (breakpoints in the driver, stepping, inspecting the ring buffer and the syscall registers). ftrace traces the `read()` call path and `rmem_read`'s timing. KASAN/lockdep covered in theory; the hands-on is moved to later.
 
 ## What I did
 
@@ -206,6 +206,75 @@ echo 0 > events/enable
 echo > trace
 ```
 
+## KASAN and lockdep (theory; hands-on moved to later)
+
+### KASAN is ASan for the kernel
+KASAN = **Kernel AddressSanitizer**: the same design and compiler support as the ASan I've used on user programs (`-fsanitize=kernel-address` instead of `-fsanitize=address`).
+
+How both work:
+1. **Shadow memory.** One shadow byte per 8 bytes of memory:
+   - `0`: all 8 bytes valid
+   - `1`–`7`: only the first N bytes valid
+   - negative: none valid; the value says why (redzone, freed, ...)
+2. **A compiler check before every load and store:** look up the shadow byte at `(addr >> 3) + offset`; report if the access isn't allowed.
+3. **The allocator cooperates:**
+   - **redzones** (poisoned bytes) around each allocation catch out-of-bounds access
+   - freed memory is **poisoned and quarantined** before reuse, which catches use-after-free
+
+### What's different in the kernel
+
+| | ASan (user space) | KASAN (kernel) |
+| --- | --- | --- |
+| Shadow | Mapped by the runtime library | Fixed region of the kernel address space, 1/8 of memory |
+| Allocators watched | `malloc`/`free` | slab (`kmalloc`/`kfree`), page allocator, `vmalloc` (with `KASAN_VMALLOC`), stack, globals |
+| User copies | n/a | `copy_to_user`, `copy_from_user`, `memcpy` checked explicitly |
+| On a bug | Program aborts | Report, kernel tainted, **keeps running** (unless set to panic) |
+| Enable | Compiler flag | `CONFIG_KASAN=y`, rebuild the kernel |
+
+Modes:
+- **Generic:** software only, any architecture, the only option on x86, about 2–3× slower
+- **Software tag-based:** arm64, a tag in the pointer's top byte
+- **Hardware tag-based:** arm64 MTE, the CPU checks tags; low enough overhead for some production use
+
+### What a report gives you
+For my week 3 wrap-around `read` bug, KASAN would have reported roughly:
+```
+BUG: KASAN: slab-out-of-bounds in rmem_read [rmemory]
+Read of size 3 at addr ... by task dd/...
+Call Trace: ... rmem_read ... vfs_read ... ksys_read ...
+Allocated by task 1: ... memory_init [rmemory]
+The buggy address is located 0 bytes to the right of
+ allocated 10-byte region
+```
+- Bug type, exact function and line, access size, the accessing stack, **where the memory was allocated** (and, for use-after-free, where it was **freed**).
+- `kzalloc(10)` really comes from a 16-byte slab bucket, so without KASAN reading bytes 10–15 crashes nothing. KASAN poisons from the exact requested size, so it still catches it.
+
+### The sanitizer family
+
+| Bug type | User space | Kernel |
+| --- | --- | --- |
+| Out-of-bounds, use-after-free, double free | ASan | **KASAN** |
+| Uninitialised reads | MSan | KMSAN |
+| Data races | TSan | KCSAN |
+| Leaks | LSan | kmemleak |
+| Undefined behaviour | UBSan | UBSAN |
+| Deadlocks, bad lock usage | Helgrind | **lockdep** |
+
+### lockdep
+- Doesn't check memory. At runtime it records **which lock is taken while another is held** and builds a graph of those orderings.
+- If it sees A-then-B somewhere and B-then-A elsewhere, it warns `possible circular locking dependency detected`, even if the deadlock never actually happened in that run.
+- Also catches sleeping while holding a spinlock, and locks used both in and out of interrupt context without disabling interrupts.
+- Enable with `CONFIG_PROVE_LOCKING`.
+
+### Hands-on, for later
+```bash
+scripts/config -e KASAN -e KASAN_GENERIC -e KASAN_INLINE -e PROVE_LOCKING
+make olddefconfig && make -j$(nproc)
+```
+Then rerun the old wrap-around sequence from `week03.md` (`rmem_size=4`, write 4, read 2, write 2, read 4) on the pre-fix `rmem_read` to see a real report.
+
+**Reading:** the KASAN docs (https://docs.kernel.org/dev-tools/kasan.html: Usage, Error reports, Implementation details), the KCSAN/KMSAN/UBSAN/kmemleak pages in the same `dev-tools` section, lockdep's "Runtime locking correctness validator", and the ASan paper (Serebryany et al., USENIX ATC 2012).
+
 ## Things I learned
 
 - **KVM vs TCG:**
@@ -225,7 +294,7 @@ echo > trace
 
 ## Still to do this week
 
-- [ ] Weekday reading: KASAN and lockdep docs
+- [ ] Weekday reading: KASAN and lockdep docs (pointers in the KASAN section)
 - [x] ftrace: call path from the `read()` syscall into `rmem_read`, and `function_graph` timing
 - [ ] ftrace: trace a read that sleeps (`schedule()` inside `rmem_read`, with a `$` marker), and `events/sched/sched_switch` + `sched_wakeup` to watch `cat` sleep and get woken by `write`
-- [ ] Rebuild with KASAN and lockdep; plant a use-after-free and a lock-order bug, and read the reports
+- [ ] Later (moved to the year-end buffer week): rebuild with KASAN and lockdep; plant a use-after-free and a lock-order bug, and read the reports
