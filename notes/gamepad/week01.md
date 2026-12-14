@@ -1,7 +1,7 @@
 # Gamepad week 1: Learning the protocol
 
 **Goal:** know exactly what the controller sends and accepts before writing a driver.
-**Result:** full input report map, rumble format confirmed, and several clone-specific quirks found. QEMU passthrough and the static `evtest` are still to do.
+**Result:** full input report map, rumble format confirmed, several clone-specific quirks found, the controller passed through to the QEMU test kernel, and a static `evtest` in the initramfs. Week 1 done.
 
 ## The device: EvoFox Z Stealth (wireless receiver)
 
@@ -54,19 +54,28 @@ sudo cat /sys/kernel/debug/usb/usbmon/3u | grep ':3:010:1'     # bus 3, device 1
   - `Ii` interrupt in, `Io` interrupt out
   - status `-115` (`-EINPROGRESS`) on submit is normal; `0` on completion is success
 
-**The clone streams continuously:** a report about every millisecond (`bInterval 1`), even when nothing changes. A genuine 360 pad only sends on change. To see only changes:
+**The clone streams continuously:** a report about every millisecond (`bInterval 1`), even when nothing changes. A genuine 360 pad only sends on change. To see only changes to the button word (look up the device number first, since it changes on every replug):
 ```bash
+DEV=$(lsusb -d 413d:2131 | awk '{print $4}' | tr -d ':')
 sudo cat /sys/kernel/debug/usb/usbmon/3u \
- | grep --line-buffered 'C Ii:3:010:1' \
- | awk '{d=""; for(i=8;i<=NF;i++) d=d" "$i; if(d!=last){print d; fflush(); last=d}}'
+  | awk -v a="Ii:3:$DEV:1" '$3=="C" && $4==a && $7=="=" { if ($8!=last) {print $8; last=$8; fflush()} }'
 ```
+- Keep only `C` lines: the `S` lines have no data, so comparing every line with the one before it never matches and everything prints.
+- Match the full `Ii:<bus>:<dev>:1` address, not just the bus. Other devices on bus 3 (and the receiver's own HID interfaces) send short reports like `0100` and `02000000`.
+- `$8` is the first data word, `0014XXYY`: `XX` is byte 2, `YY` byte 3. Watching only that word ignores stick noise.
+- If nothing prints at all, nothing has the pad open (see below).
 
+### Why there's no traffic unless the pad is open
+`xpad_open()` submits the interrupt IN URB and `xpad_close()` kills it, so the controller is only polled while some program holds its `/dev/input/eventX`. The receiver's keyboard and mouse interfaces are polled all the time because the desktop keeps them open.
+**For my driver:** start the IN URB in the input device's `open` callback and kill it in `close`, the same way.
+
+## Input report
 ## Input report (20 bytes), confirmed on this pad
 
 | Byte(s) | Content |
 | --- | --- |
 | 0, 1 | `00 14`: message type 0, length 20 |
-| 2 | bit 0 D-pad up, 1 down, 2 left, 3 right, 4 Start, 5 Back, 6/7 stick clicks (not yet captured) |
+| 2 | bit 0 D-pad up, 1 down, 2 left, 3 right, 4 Start, 5 Back, 6 left stick click, 7 right stick click |
 | 3 | bit 0 LB, 1 RB, 2 Guide, 4 A, 5 B, 6 X, 7 Y |
 | 4 | Left trigger, `00`–`ff` |
 | 5 | Right trigger, `00`–`ff` |
@@ -78,6 +87,7 @@ sudo cat /sys/kernel/debug/usb/usbmon/3u \
 
 - Sticks: full left = `0x8000` (−32768), full right = `0x7fff` (+32767). **Up is positive** (`0x7fff` fully up). Linux expects down positive, so invert Y in the driver.
 - Little-endian: the capture shows `ff7f` for `0x7fff`, `0080` for `0x8000`.
+- Stick clicks captured: `00144000` left, `00148000` right.
 - Matches the standard Xbox 360 layout exactly.
 
 ### Stick noise
@@ -114,9 +124,70 @@ S Io:3:010:1 -115:8 8 = 00080000 00000000    off
 - Invert Y on both sticks.
 - Keep the mouse-mode timer even though this clone streams continuously: a pad that only sends on change would otherwise stop the cursor.
 
-## Still to do
+## Why `xpad` drives it: two tables
 
-- [ ] Capture the stick-click bits (byte 2, bits 6 and 7)
-- [ ] Test kernel: `USB_XHCI_HCD` and `INPUT_EVDEV` on, `JOYSTICK_XPAD` off
-- [ ] QEMU passthrough by port (`-device qemu-xhci -device usb-host,hostbus=3,hostport=2`) plus a udev rule
-- [ ] Static `evtest` in the initramfs
+`drivers/input/joystick/xpad.c` has two lists, and `413d:2131` is in only one of them:
+- **`xpad_table[]`** (the `usb_device_id` table the USB core matches against) has `XPAD_XBOX360_VENDOR(0x413d)` (line 586). That matches **any** `413d` product whose interface is `ff/5d/01`, so the driver binds.
+- **`xpad_device[]`** (per-model names, mappings and quirks) lists only `413d:2104` (Black Shark, line 421). No entry for `2131`, so it falls back to the defaults and the name **"Generic X-Box pad"**.
+- Possible small upstream patch later: add a `413d:2131` line to `xpad_device[]` with the real name.
+
+## The test kernel
+
+Config checked with `scripts/config -s`:
+```
+USB_XHCI_HCD=y     QEMU's qemu-xhci controller
+INPUT_EVDEV=y      /dev/input/eventX for evtest
+JOYSTICK_XPAD=n    so nothing claims interface 0 and xpad-m can
+INPUT_FF_MEMLESS=y needed for rumble later
+```
+
+## QEMU passthrough
+
+`run.sh` with `PAD=1` adds (override with `PAD_BUS` / `PAD_PORT`):
+```
+-device qemu-xhci -device usb-host,hostbus=3,hostport=2
+```
+- By **physical port**, not ID: the receiver goes `1a34:f517` to `045e:028e` to `413d:2131`, and a port match follows it through all three.
+- The receiver must be in **that** port. In the QEMU monitor (Ctrl+A C), `info usbhost` shows the host devices with bus and port, and `info usb` shows what the guest has.
+- `libusb_release_interface: -4 [NO_DEVICE]` when the receiver re-enumerates is harmless.
+
+### udev rule (so QEMU doesn't need sudo)
+`/etc/udev/rules.d/70-gamepad-qemu.rules`:
+```
+SUBSYSTEM=="usb", ATTR{idVendor}=="413d", ATTR{idProduct}=="2131", MODE="0666"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1a34", ATTR{idProduct}=="f517", MODE="0666"
+SUBSYSTEM=="usb", ATTR{idVendor}=="045e", ATTR{idProduct}=="028e", MODE="0666"
+```
+```bash
+sudo udevadm control --reload && sudo udevadm trigger    # then replug
+ls -l /dev/bus/usb/003/   # should be crw-rw-rw-
+```
+- My first version also had `ENV{DEVTYPE}=="usb_device"` and the node stayed `crw-rw-r--`. Dropping that condition fixed it.
+
+### What the guest sees
+```
+lsusb                                  # 413d:2131 listed
+ls /sys/bus/usb/devices/1-1:1.0/driver # no such file: nothing bound
+cat /sys/bus/usb/devices/1-1:1.0/bInterfaceClass   # ff
+```
+Interface 0 is free for xpad-m.
+
+## Static `evtest` in the initramfs
+
+```bash
+git clone https://gitlab.freedesktop.org/libevdev/evtest.git
+cd evtest && gcc -static -O2 -o evtest evtest.c
+cp evtest ~/kernel/initramfs/bin/
+file ~/kernel/initramfs/bin/evtest     # "statically linked"
+```
+- It lives in `~/kernel/initramfs/bin` next to BusyBox (not in this repo), and `build-initramfs.sh` packs it with everything else.
+- With `JOYSTICK_XPAD=n` the guest has no gamepad event device yet. `evtest` is for testing xpad-m once it registers its input device.
+
+## Done
+
+- [x] Capture the stick-click bits (byte 2, bits 6 and 7)
+- [x] Test kernel: `USB_XHCI_HCD` and `INPUT_EVDEV` on, `JOYSTICK_XPAD` off
+- [x] QEMU passthrough by port plus a udev rule
+- [x] Static `evtest` in the initramfs
+
+Next: milestone 2, the USB skeleton in [xpad-m](https://github.com/Shiddeshwaran-Selvarasu/xpad-m).
