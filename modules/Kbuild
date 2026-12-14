@@ -1,2 +1,3 @@
 obj-y += hello/
 obj-y += rmemory/
+obj-y += xpad-m/
