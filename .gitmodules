@@ -1,0 +1,3 @@
+[submodule "modules/xpad-m"]
+	path = modules/xpad-m
+	url = https://github.com/Shiddeshwaran-Selvarasu/xpad-m.git
