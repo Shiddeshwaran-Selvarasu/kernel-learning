@@ -145,8 +145,10 @@ INPUT_FF_MEMLESS=y needed for rumble later
 
 `run.sh` with `PAD=1` adds (override with `PAD_BUS` / `PAD_PORT`):
 ```
--device qemu-xhci -device usb-host,hostbus=3,hostport=2
+-device qemu-xhci,id=xhci -device usb-host,id=pad,bus=xhci.0,hostbus=3,hostport=2
 ```
+- **Name the bus explicitly** (`id=xhci` + `bus=xhci.0`). Without it the guest often stayed on `f517` while the host had already switched to `413d:2131`: QEMU missed the re-enumeration. With it, pairing came through reliably, even with xpad-m already loaded (probe ran on hotplug).
+- If the guest still gets stuck on `f517`, reattach from the monitor (Ctrl+A C): `device_del pad`, then `device_add usb-host,id=pad,bus=xhci.0,hostbus=3,hostport=2`.
 - By **physical port**, not ID: the receiver goes `1a34:f517` to `045e:028e` to `413d:2131`, and a port match follows it through all three.
 - The receiver must be in **that** port. In the QEMU monitor (Ctrl+A C), `info usbhost` shows the host devices with bus and port, and `info usb` shows what the guest has.
 - `libusb_release_interface: -4 [NO_DEVICE]` when the receiver re-enumerates is harmless.
