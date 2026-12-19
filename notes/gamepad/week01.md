@@ -183,6 +183,23 @@ file ~/kernel/initramfs/bin/evtest     # "statically linked"
 - It lives in `~/kernel/initramfs/bin` next to BusyBox (not in this repo), and `build-initramfs.sh` packs it with everything else.
 - With `JOYSTICK_XPAD=n` the guest has no gamepad event device yet. `evtest` is for testing xpad-m once it registers its input device.
 
+## Wired (USB cable) mode: falls back to HID after ~1 s
+
+Plugged in by cable, the controller first appears as the same `413d:2131` (interface 0 `ff/5d/01`), then disconnects and comes back as a plain HID gamepad:
+```
++0.0 s  413d:2131 "Controller"            Xbox 360 mode
++1.2 s  USB disconnect
++1.5 s  0079:181c "EvoFox One Z Stealth"  two HID gamepad interfaces, hid-generic
+```
+- `0079` is DragonRise, the usual vendor ID of cheap HID pads. The `unknown main item tag 0x0` lines are a sloppy report descriptor on its second interface (harmless).
+- **Not caused by xpad:** with xpad unloaded and blacklisted it still switched after the same ~1.2 s. With xpad loaded (magic message, LED command, IN polling) it switched too.
+- So the pad waits for something Windows' Xbox driver sends and falls back when it doesn't arrive.
+- **Protocol 1 vs 129:** `XPAD_XBOX360_VENDOR()` adds entries for protocol 1 (wired 360 pad) and 129 (Microsoft's Xbox 360 *Wireless Receiver*: 4 pads, presence packets, header before the data). The Z Stealth dongle reports protocol **1**: it pretends to be a wired pad, so xpad-m only needs the protocol 1 entry.
+
+**Decision:** develop xpad-m with the dongle. Wired mode is parked.
+
+**If I come back to it:** capture the cable plug-in on Windows with Wireshark + USBPcap, filter `usb.transfer_type == 0x02`, and find the non-standard control request(s) in the first second (vendor requests, string descriptor `0xEE`, first OUT on EP `0x01`). Sending that from `probe()` should keep it in Xbox mode. Also check for a Home-button mode combo first.
+
 ## Done
 
 - [x] Capture the stick-click bits (byte 2, bits 6 and 7)
